@@ -1,0 +1,1323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Dungeon of Doom - Roguelike</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  background: #0a0a0a;
+  color: #ccc;
+  font-family: monospace;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 100vh;
+  overflow: hidden;
+}
+#game-container {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+#hud {
+  width: 800px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 10px;
+  background: #111;
+  border: 1px solid #333;
+  font-size: 14px;
+  color: #aaa;
+}
+#hud .hp-bar-outer {
+  width: 150px;
+  height: 14px;
+  background: #300;
+  border: 1px solid #600;
+  display: inline-block;
+  vertical-align: middle;
+  margin-left: 4px;
+}
+#hud .hp-bar-inner {
+  height: 100%;
+  background: #c00;
+  transition: width 0.2s;
+}
+#hud .xp-bar-outer {
+  width: 80px;
+  height: 10px;
+  background: #003;
+  border: 1px solid #006;
+  display: inline-block;
+  vertical-align: middle;
+  margin-left: 4px;
+}
+#hud .xp-bar-inner {
+  height: 100%;
+  background: #06c;
+  transition: width 0.2s;
+}
+canvas {
+  border: 1px solid #333;
+  image-rendering: pixelated;
+}
+#messages {
+  width: 800px;
+  height: 80px;
+  background: #111;
+  border: 1px solid #333;
+  padding: 4px 8px;
+  overflow-y: auto;
+  font-size: 12px;
+  line-height: 1.4;
+}
+#messages div { margin: 1px 0; }
+#overlay {
+  position: fixed;
+  top: 0; left: 0; right: 0; bottom: 0;
+  background: rgba(0,0,0,0.85);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  z-index: 10;
+}
+#overlay-content {
+  text-align: center;
+  max-width: 500px;
+}
+#overlay-content h1 {
+  font-size: 36px;
+  margin-bottom: 20px;
+}
+#overlay-content p {
+  font-size: 16px;
+  margin: 8px 0;
+  color: #aaa;
+}
+#overlay-content .prompt {
+  margin-top: 30px;
+  color: #ff0;
+  animation: blink 1.2s infinite;
+}
+@keyframes blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
+}
+#inventory-panel {
+  position: fixed;
+  top: 50%; left: 50%;
+  transform: translate(-50%, -50%);
+  background: #111;
+  border: 2px solid #555;
+  padding: 16px;
+  z-index: 20;
+  min-width: 300px;
+  display: none;
+  font-size: 14px;
+}
+#inventory-panel h2 { margin-bottom: 10px; color: #ff0; }
+#inventory-panel .inv-item {
+  padding: 4px 0;
+  cursor: pointer;
+  color: #aaa;
+}
+#inventory-panel .inv-item:hover { color: #fff; }
+#inventory-panel .inv-close {
+  margin-top: 10px;
+  color: #666;
+  font-size: 12px;
+}
+</style>
+</head>
+<body>
+<div id="game-container">
+  <div id="hud"></div>
+  <canvas id="canvas"></canvas>
+  <div id="messages"></div>
+</div>
+<div id="overlay">
+  <div id="overlay-content">
+    <h1 style="color:#c00;">Dungeon of Doom</h1>
+    <p>A classic roguelike adventure</p>
+    <p style="color:#888; font-size:13px;">Arrow keys / WASD to move &middot; Bump to attack<br>
+    G to pick up &middot; I for inventory &middot; &gt; to descend stairs<br>
+    P to toggle autoplay &middot; M to toggle music</p>
+    <p class="prompt">Press any key to begin</p>
+  </div>
+</div>
+<div id="inventory-panel">
+  <h2>Inventory</h2>
+  <div id="inv-list"></div>
+  <div class="inv-close">Press I or Escape to close</div>
+</div>
+
+<script>
+// ===================== AUDIO =====================
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+function playSound(type) {
+  const now = audioCtx.currentTime;
+  const g = audioCtx.createGain();
+  g.connect(audioCtx.destination);
+  const o = audioCtx.createOscillator();
+  o.connect(g);
+
+  switch (type) {
+    case 'hit': // player attacks
+      o.type = 'sawtooth'; o.frequency.setValueAtTime(200, now);
+      o.frequency.linearRampToValueAtTime(80, now + 0.1);
+      g.gain.setValueAtTime(0.15, now); g.gain.linearRampToValueAtTime(0, now + 0.1);
+      o.start(now); o.stop(now + 0.1); break;
+    case 'hurt': // player takes damage
+      o.type = 'square'; o.frequency.setValueAtTime(300, now);
+      o.frequency.linearRampToValueAtTime(100, now + 0.15);
+      g.gain.setValueAtTime(0.12, now); g.gain.linearRampToValueAtTime(0, now + 0.15);
+      o.start(now); o.stop(now + 0.15); break;
+    case 'kill': // enemy dies
+      o.type = 'square'; o.frequency.setValueAtTime(150, now);
+      o.frequency.linearRampToValueAtTime(400, now + 0.08);
+      o.frequency.linearRampToValueAtTime(250, now + 0.15);
+      g.gain.setValueAtTime(0.12, now); g.gain.linearRampToValueAtTime(0, now + 0.2);
+      o.start(now); o.stop(now + 0.2); break;
+    case 'pickup': // item pickup
+      o.type = 'sine'; o.frequency.setValueAtTime(500, now);
+      o.frequency.linearRampToValueAtTime(800, now + 0.1);
+      g.gain.setValueAtTime(0.1, now); g.gain.linearRampToValueAtTime(0, now + 0.12);
+      o.start(now); o.stop(now + 0.12); break;
+    case 'levelup': // level up
+      o.type = 'sine';
+      o.frequency.setValueAtTime(400, now);
+      o.frequency.setValueAtTime(500, now + 0.1);
+      o.frequency.setValueAtTime(600, now + 0.2);
+      o.frequency.setValueAtTime(800, now + 0.3);
+      g.gain.setValueAtTime(0.12, now); g.gain.linearRampToValueAtTime(0, now + 0.45);
+      o.start(now); o.stop(now + 0.45); break;
+    case 'stairs': // descend
+      o.type = 'triangle'; o.frequency.setValueAtTime(600, now);
+      o.frequency.linearRampToValueAtTime(200, now + 0.3);
+      g.gain.setValueAtTime(0.12, now); g.gain.linearRampToValueAtTime(0, now + 0.35);
+      o.start(now); o.stop(now + 0.35); break;
+    case 'death': // player dies
+      o.type = 'sawtooth'; o.frequency.setValueAtTime(400, now);
+      o.frequency.linearRampToValueAtTime(50, now + 0.6);
+      g.gain.setValueAtTime(0.15, now); g.gain.linearRampToValueAtTime(0, now + 0.7);
+      o.start(now); o.stop(now + 0.7); break;
+    case 'heal': // use potion
+      o.type = 'sine'; o.frequency.setValueAtTime(300, now);
+      o.frequency.linearRampToValueAtTime(600, now + 0.15);
+      o.frequency.linearRampToValueAtTime(500, now + 0.25);
+      g.gain.setValueAtTime(0.1, now); g.gain.linearRampToValueAtTime(0, now + 0.25);
+      o.start(now); o.stop(now + 0.25); break;
+    case 'fire': // fire scroll
+      o.type = 'sawtooth'; o.frequency.setValueAtTime(100, now);
+      o.frequency.linearRampToValueAtTime(800, now + 0.15);
+      o.frequency.linearRampToValueAtTime(200, now + 0.35);
+      g.gain.setValueAtTime(0.15, now); g.gain.linearRampToValueAtTime(0, now + 0.4);
+      o.start(now); o.stop(now + 0.4); break;
+    case 'teleport':
+      o.type = 'sine'; o.frequency.setValueAtTime(800, now);
+      o.frequency.linearRampToValueAtTime(200, now + 0.15);
+      o.frequency.linearRampToValueAtTime(900, now + 0.3);
+      g.gain.setValueAtTime(0.1, now); g.gain.linearRampToValueAtTime(0, now + 0.35);
+      o.start(now); o.stop(now + 0.35); break;
+    default:
+      o.stop(now); return;
+  }
+}
+
+// ===================== BACKGROUND MUSIC =====================
+let bgmPlaying = false;
+let bgmNodes = [];
+
+function startBGM() {
+  if (bgmPlaying) return;
+  bgmPlaying = true;
+
+  // Dark ambient drone layer
+  const droneGain = audioCtx.createGain();
+  droneGain.gain.value = 0.04;
+  droneGain.connect(audioCtx.destination);
+
+  const drone1 = audioCtx.createOscillator();
+  drone1.type = 'sine';
+  drone1.frequency.value = 55; // A1
+  drone1.connect(droneGain);
+  drone1.start();
+
+  const drone2 = audioCtx.createOscillator();
+  drone2.type = 'sine';
+  drone2.frequency.value = 82.4; // E2
+  const drone2Gain = audioCtx.createGain();
+  drone2Gain.gain.value = 0.03;
+  drone2.connect(drone2Gain);
+  drone2Gain.connect(audioCtx.destination);
+  drone2.start();
+
+  // Slow LFO to modulate drone pitch slightly
+  const lfo = audioCtx.createOscillator();
+  lfo.type = 'sine';
+  lfo.frequency.value = 0.15;
+  const lfoGain = audioCtx.createGain();
+  lfoGain.gain.value = 1.5;
+  lfo.connect(lfoGain);
+  lfoGain.connect(drone1.frequency);
+  lfo.start();
+
+  // Filtered noise layer for atmosphere
+  const bufferSize = audioCtx.sampleRate * 2;
+  const noiseBuffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+  const output = noiseBuffer.getChannelData(0);
+  for (let i = 0; i < bufferSize; i++) output[i] = Math.random() * 2 - 1;
+
+  const noise = audioCtx.createBufferSource();
+  noise.buffer = noiseBuffer;
+  noise.loop = true;
+  const noiseFilter = audioCtx.createBiquadFilter();
+  noiseFilter.type = 'lowpass';
+  noiseFilter.frequency.value = 200;
+  noiseFilter.Q.value = 1;
+  const noiseGain = audioCtx.createGain();
+  noiseGain.gain.value = 0.025;
+  noise.connect(noiseFilter);
+  noiseFilter.connect(noiseGain);
+  noiseGain.connect(audioCtx.destination);
+  noise.start();
+
+  // Slow LFO on noise filter for movement
+  const noiseLfo = audioCtx.createOscillator();
+  noiseLfo.type = 'sine';
+  noiseLfo.frequency.value = 0.08;
+  const noiseLfoGain = audioCtx.createGain();
+  noiseLfoGain.gain.value = 100;
+  noiseLfo.connect(noiseLfoGain);
+  noiseLfoGain.connect(noiseFilter.frequency);
+  noiseLfo.start();
+
+  bgmNodes = [drone1, drone2, lfo, noise, noiseLfo];
+
+  // Melodic arpeggio layer — dark minor notes
+  const notes = [55, 65.4, 73.4, 82.4, 98, 82.4, 73.4, 65.4]; // Am pentatonic low
+  let noteIdx = 0;
+
+  function playMelodyNote() {
+    if (!bgmPlaying) return;
+    const o = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    const f = audioCtx.createBiquadFilter();
+    f.type = 'lowpass';
+    f.frequency.value = 600;
+    o.type = 'triangle';
+    o.frequency.value = notes[noteIdx] * (Math.random() > 0.7 ? 2 : 1);
+    g.gain.setValueAtTime(0.035, audioCtx.currentTime);
+    g.gain.linearRampToValueAtTime(0, audioCtx.currentTime + 1.8);
+    o.connect(f);
+    f.connect(g);
+    g.connect(audioCtx.destination);
+    o.start();
+    o.stop(audioCtx.currentTime + 2);
+    noteIdx = (noteIdx + 1) % notes.length;
+    bgmMelodyTimer = setTimeout(playMelodyNote, 800 + Math.random() * 1200);
+  }
+
+  bgmMelodyTimer = setTimeout(playMelodyNote, 500);
+}
+
+let bgmMelodyTimer = null;
+
+function stopBGM() {
+  if (!bgmPlaying) return;
+  bgmPlaying = false;
+  bgmNodes.forEach(n => { try { n.stop(); } catch(e) {} });
+  bgmNodes = [];
+  if (bgmMelodyTimer) { clearTimeout(bgmMelodyTimer); bgmMelodyTimer = null; }
+}
+
+function toggleBGM() {
+  if (bgmPlaying) { stopBGM(); addMessage('Music OFF', '#ff0'); }
+  else { startBGM(); addMessage('Music ON', '#ff0'); }
+  render();
+}
+
+// ===================== CONSTANTS =====================
+const TILE_W = 16, TILE_H = 20;
+const MAP_W = 50, MAP_H = 30;
+const CANVAS_W = MAP_W * TILE_W; // 800
+const CANVAS_H = MAP_H * TILE_H; // 600
+const FOV_RADIUS = 8;
+const MAX_MESSAGES = 50;
+
+const TILE = {
+  WALL: 0, FLOOR: 1, CORRIDOR: 2, STAIRS_DOWN: 3, DOOR: 4
+};
+
+const TILE_CHAR = {
+  [TILE.WALL]: '#',
+  [TILE.FLOOR]: '.',
+  [TILE.CORRIDOR]: '.',
+  [TILE.STAIRS_DOWN]: '>',
+  [TILE.DOOR]: '+'
+};
+
+const TILE_COLOR = {
+  [TILE.WALL]: '#555',
+  [TILE.FLOOR]: '#444',
+  [TILE.CORRIDOR]: '#383838',
+  [TILE.STAIRS_DOWN]: '#ff0',
+  [TILE.DOOR]: '#a60'
+};
+
+const TILE_BG = {
+  [TILE.WALL]: '#1a1a1a',
+  [TILE.FLOOR]: '#111',
+  [TILE.CORRIDOR]: '#0e0e0e',
+  [TILE.STAIRS_DOWN]: '#111',
+  [TILE.DOOR]: '#111'
+};
+
+const ENEMY_TYPES = {
+  rat:    { char: 'r', color: '#964B00', name: 'Rat',    hp: 6,  atk: 2, def: 0, xp: 5,  minFloor: 1 },
+  bat:    { char: 'b', color: '#808',    name: 'Bat',    hp: 4,  atk: 3, def: 0, xp: 5,  minFloor: 1 },
+  goblin: { char: 'g', color: '#0a0',    name: 'Goblin', hp: 12, atk: 4, def: 1, xp: 15, minFloor: 2 },
+  orc:    { char: 'o', color: '#a80',    name: 'Orc',    hp: 20, atk: 6, def: 3, xp: 30, minFloor: 3 },
+  troll:  { char: 'T', color: '#0aa',    name: 'Troll',  hp: 30, atk: 8, def: 4, xp: 50, minFloor: 5 },
+  dragon: { char: 'D', color: '#f00',    name: 'Dragon', hp: 50, atk: 12,def: 6, xp: 100,minFloor: 7 }
+};
+
+const ITEM_TYPES = {
+  health_potion:   { char: '!', color: '#f44', name: 'Health Potion', type: 'consumable', effect: 'heal', value: 15 },
+  big_potion:      { char: '!', color: '#f88', name: 'Big Health Potion', type: 'consumable', effect: 'heal', value: 30 },
+  short_sword:     { char: '/', color: '#aaa', name: 'Short Sword', type: 'weapon', value: 2 },
+  long_sword:      { char: '/', color: '#ddd', name: 'Long Sword', type: 'weapon', value: 4 },
+  great_sword:     { char: '/', color: '#ff0', name: 'Great Sword', type: 'weapon', value: 7 },
+  leather_armor:   { char: '[', color: '#a62', name: 'Leather Armor', type: 'armor', value: 2 },
+  chain_mail:      { char: '[', color: '#888', name: 'Chain Mail', type: 'armor', value: 4 },
+  plate_armor:     { char: '[', color: '#ccc', name: 'Plate Armor', type: 'armor', value: 6 },
+  scroll_fire:     { char: '?', color: '#f80', name: 'Scroll of Fire', type: 'consumable', effect: 'fire', value: 15 },
+  scroll_teleport: { char: '?', color: '#08f', name: 'Scroll of Teleport', type: 'consumable', effect: 'teleport', value: 0 }
+};
+
+// ===================== STATE =====================
+let gameState = 'title'; // title, playing, dead, inventory
+let canvas, ctx, hudEl, msgEl;
+let map, explored, visible;
+let rooms;
+let player, enemies, items;
+let messages = [];
+let floor = 1;
+let turnCount = 0;
+let autoPlay = false;
+let autoPlayTimer = null;
+const AUTO_PLAY_SPEED = 80; // ms per turn
+
+// ===================== UTILITY =====================
+function rand(min, max) { return Math.floor(Math.random() * (max - min + 1)) + min; }
+function pick(arr) { return arr[rand(0, arr.length - 1)]; }
+function dist(x1, y1, x2, y2) { return Math.abs(x1 - x2) + Math.abs(y1 - y2); }
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+function passable(x, y) {
+  if (x < 0 || y < 0 || x >= MAP_W || y >= MAP_H) return false;
+  return map[y][x] !== TILE.WALL;
+}
+
+// ===================== BSP DUNGEON GENERATION =====================
+function generateDungeon() {
+  map = Array.from({ length: MAP_H }, () => Array(MAP_W).fill(TILE.WALL));
+  explored = Array.from({ length: MAP_H }, () => Array(MAP_W).fill(false));
+  visible = Array.from({ length: MAP_H }, () => Array(MAP_W).fill(false));
+  rooms = [];
+  enemies = [];
+  items = [];
+
+  // BSP tree
+  const leaves = [];
+  const MIN_LEAF = 7;
+
+  class Leaf {
+    constructor(x, y, w, h) {
+      this.x = x; this.y = y; this.w = w; this.h = h;
+      this.left = null; this.right = null;
+      this.room = null;
+    }
+    split() {
+      if (this.left || this.right) return false;
+      let horizontal = Math.random() > 0.5;
+      if (this.w > this.h * 1.25) horizontal = false;
+      else if (this.h > this.w * 1.25) horizontal = true;
+      const max = (horizontal ? this.h : this.w) - MIN_LEAF;
+      if (max < MIN_LEAF) return false;
+      const split = rand(MIN_LEAF, max);
+      if (horizontal) {
+        this.left = new Leaf(this.x, this.y, this.w, split);
+        this.right = new Leaf(this.x, this.y + split, this.w, this.h - split);
+      } else {
+        this.left = new Leaf(this.x, this.y, split, this.h);
+        this.right = new Leaf(this.x + split, this.y, this.w - split, this.h);
+      }
+      return true;
+    }
+    createRooms() {
+      if (this.left || this.right) {
+        if (this.left) this.left.createRooms();
+        if (this.right) this.right.createRooms();
+        if (this.left && this.right) connectRooms(this.left.getRoom(), this.right.getRoom());
+      } else {
+        const rw = rand(3, Math.min(this.w - 2, 10));
+        const rh = rand(3, Math.min(this.h - 2, 8));
+        const rx = rand(this.x + 1, this.x + this.w - rw - 1);
+        const ry = rand(this.y + 1, this.y + this.h - rh - 1);
+        this.room = { x: rx, y: ry, w: rw, h: rh };
+        rooms.push(this.room);
+        for (let yy = ry; yy < ry + rh; yy++)
+          for (let xx = rx; xx < rx + rw; xx++)
+            map[yy][xx] = TILE.FLOOR;
+      }
+    }
+    getRoom() {
+      if (this.room) return this.room;
+      const lr = this.left ? this.left.getRoom() : null;
+      const rr = this.right ? this.right.getRoom() : null;
+      if (!lr) return rr;
+      if (!rr) return lr;
+      return Math.random() > 0.5 ? lr : rr;
+    }
+  }
+
+  function connectRooms(r1, r2) {
+    if (!r1 || !r2) return;
+    let x1 = rand(r1.x, r1.x + r1.w - 1);
+    let y1 = rand(r1.y, r1.y + r1.h - 1);
+    let x2 = rand(r2.x, r2.x + r2.w - 1);
+    let y2 = rand(r2.y, r2.y + r2.h - 1);
+    // Clamp to map bounds
+    x1 = clamp(x1, 1, MAP_W - 2);
+    y1 = clamp(y1, 1, MAP_H - 2);
+    x2 = clamp(x2, 1, MAP_W - 2);
+    y2 = clamp(y2, 1, MAP_H - 2);
+
+    if (Math.random() > 0.5) {
+      carveH(x1, x2, y1);
+      carveV(y1, y2, x2);
+    } else {
+      carveV(y1, y2, x1);
+      carveH(x1, x2, y2);
+    }
+  }
+
+  function carveH(x1, x2, y) {
+    for (let x = Math.min(x1, x2); x <= Math.max(x1, x2); x++) {
+      if (y >= 0 && y < MAP_H && x >= 0 && x < MAP_W && map[y][x] === TILE.WALL)
+        map[y][x] = TILE.CORRIDOR;
+    }
+  }
+
+  function carveV(y1, y2, x) {
+    for (let y = Math.min(y1, y2); y <= Math.max(y1, y2); y++) {
+      if (y >= 0 && y < MAP_H && x >= 0 && x < MAP_W && map[y][x] === TILE.WALL)
+        map[y][x] = TILE.CORRIDOR;
+    }
+  }
+
+  const root = new Leaf(0, 0, MAP_W, MAP_H);
+  leaves.push(root);
+  let didSplit = true;
+  while (didSplit) {
+    didSplit = false;
+    for (let i = leaves.length - 1; i >= 0; i--) {
+      const l = leaves[i];
+      if (!l.left && !l.right) {
+        if (l.w > MIN_LEAF * 2 || l.h > MIN_LEAF * 2 || Math.random() > 0.25) {
+          if (l.split()) {
+            leaves.push(l.left, l.right);
+            didSplit = true;
+          }
+        }
+      }
+    }
+  }
+  root.createRooms();
+
+  // If not enough rooms, add some manually
+  if (rooms.length < 3) {
+    for (let i = 0; i < 5; i++) {
+      const rw = rand(4, 8), rh = rand(3, 6);
+      const rx = rand(1, MAP_W - rw - 1), ry = rand(1, MAP_H - rh - 1);
+      const room = { x: rx, y: ry, w: rw, h: rh };
+      rooms.push(room);
+      for (let yy = ry; yy < ry + rh; yy++)
+        for (let xx = rx; xx < rx + rw; xx++)
+          map[yy][xx] = TILE.FLOOR;
+      if (rooms.length > 1) connectRooms(rooms[rooms.length - 2], room);
+    }
+  }
+
+  // Place stairs in last room
+  const stairRoom = rooms[rooms.length - 1];
+  const sx = rand(stairRoom.x, stairRoom.x + stairRoom.w - 1);
+  const sy = rand(stairRoom.y, stairRoom.y + stairRoom.h - 1);
+  map[sy][sx] = TILE.STAIRS_DOWN;
+
+  // Place player in first room
+  const startRoom = rooms[0];
+  const px = rand(startRoom.x, startRoom.x + startRoom.w - 1);
+  const py = rand(startRoom.y, startRoom.y + startRoom.h - 1);
+
+  if (!player) {
+    player = {
+      x: px, y: py, char: '@', color: '#ff0',
+      hp: 30, maxHp: 30, atk: 5, def: 2,
+      level: 1, xp: 0, xpNext: 20,
+      inventory: [],
+      weapon: null, armor: null
+    };
+  } else {
+    player.x = px;
+    player.y = py;
+  }
+
+  // Spawn enemies
+  spawnEnemies();
+  // Spawn items
+  spawnItems();
+}
+
+function spawnEnemies() {
+  const eligible = Object.values(ENEMY_TYPES).filter(e => e.minFloor <= floor);
+  const count = rand(5 + floor, 8 + floor * 2);
+  for (let i = 0; i < count; i++) {
+    const room = rooms[rand(1, rooms.length - 1)]; // avoid first room
+    if (!room) continue;
+    const ex = rand(room.x, room.x + room.w - 1);
+    const ey = rand(room.y, room.y + room.h - 1);
+    if (ex === player.x && ey === player.y) continue;
+    if (enemies.some(e => e.x === ex && e.y === ey)) continue;
+    const tmpl = pick(eligible);
+    enemies.push({
+      x: ex, y: ey, char: tmpl.char, color: tmpl.color,
+      name: tmpl.name, hp: tmpl.hp + Math.floor(floor * 1.5),
+      maxHp: tmpl.hp + Math.floor(floor * 1.5),
+      atk: tmpl.atk + Math.floor(floor * 0.5),
+      def: tmpl.def + Math.floor(floor * 0.3),
+      xp: tmpl.xp, awake: false
+    });
+  }
+}
+
+function spawnItems() {
+  const count = rand(3, 5 + floor);
+  const itemKeys = Object.keys(ITEM_TYPES);
+  for (let i = 0; i < count; i++) {
+    const room = pick(rooms);
+    const ix = rand(room.x, room.x + room.w - 1);
+    const iy = rand(room.y, room.y + room.h - 1);
+    if (items.some(it => it.x === ix && it.y === iy)) continue;
+    const key = pick(itemKeys);
+    const tmpl = ITEM_TYPES[key];
+    items.push({
+      x: ix, y: iy, char: tmpl.char, color: tmpl.color,
+      name: tmpl.name, itemType: tmpl.type, effect: tmpl.effect, value: tmpl.value, key
+    });
+  }
+}
+
+// ===================== FIELD OF VIEW =====================
+function computeFOV() {
+  for (let y = 0; y < MAP_H; y++)
+    for (let x = 0; x < MAP_W; x++)
+      visible[y][x] = false;
+
+  const px = player.x, py = player.y;
+  visible[py][px] = true;
+  explored[py][px] = true;
+
+  for (let i = 0; i < 360; i++) {
+    const rad = i * Math.PI / 180;
+    const dx = Math.cos(rad);
+    const dy = Math.sin(rad);
+    let fx = px + 0.5, fy = py + 0.5;
+    for (let d = 0; d < FOV_RADIUS; d++) {
+      fx += dx; fy += dy;
+      const tx = Math.floor(fx), ty = Math.floor(fy);
+      if (tx < 0 || ty < 0 || tx >= MAP_W || ty >= MAP_H) break;
+      visible[ty][tx] = true;
+      explored[ty][tx] = true;
+      if (map[ty][tx] === TILE.WALL) break;
+    }
+  }
+}
+
+// ===================== RENDERING =====================
+function render() {
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+  ctx.font = `${TILE_H - 2}px monospace`;
+  ctx.textBaseline = 'top';
+
+  // Draw map
+  for (let y = 0; y < MAP_H; y++) {
+    for (let x = 0; x < MAP_W; x++) {
+      const sx = x * TILE_W, sy = y * TILE_H;
+      if (visible[y][x]) {
+        // Background
+        ctx.fillStyle = TILE_BG[map[y][x]] || '#000';
+        ctx.fillRect(sx, sy, TILE_W, TILE_H);
+        // Character
+        ctx.fillStyle = TILE_COLOR[map[y][x]] || '#444';
+        ctx.fillText(TILE_CHAR[map[y][x]] || ' ', sx + 2, sy + 1);
+      } else if (explored[y][x]) {
+        ctx.fillStyle = '#0a0a0a';
+        ctx.fillRect(sx, sy, TILE_W, TILE_H);
+        ctx.fillStyle = '#222';
+        ctx.fillText(TILE_CHAR[map[y][x]] || ' ', sx + 2, sy + 1);
+      }
+    }
+  }
+
+  // Draw items (visible only)
+  for (const it of items) {
+    if (!visible[it.y][it.x]) continue;
+    const sx = it.x * TILE_W, sy = it.y * TILE_H;
+    ctx.fillStyle = TILE_BG[map[it.y][it.x]] || '#000';
+    ctx.fillRect(sx, sy, TILE_W, TILE_H);
+    ctx.fillStyle = it.color;
+    ctx.fillText(it.char, sx + 2, sy + 1);
+  }
+
+  // Draw enemies (visible only)
+  for (const e of enemies) {
+    if (!visible[e.y][e.x]) continue;
+    const sx = e.x * TILE_W, sy = e.y * TILE_H;
+    ctx.fillStyle = '#111';
+    ctx.fillRect(sx, sy, TILE_W, TILE_H);
+    ctx.fillStyle = e.color;
+    ctx.fillText(e.char, sx + 2, sy + 1);
+  }
+
+  // Draw player
+  {
+    const sx = player.x * TILE_W, sy = player.y * TILE_H;
+    ctx.fillStyle = '#111';
+    ctx.fillRect(sx, sy, TILE_W, TILE_H);
+    ctx.fillStyle = player.color;
+    ctx.fillText(player.char, sx + 2, sy + 1);
+  }
+
+  renderHUD();
+  renderMessages();
+}
+
+function renderHUD() {
+  const hpPct = Math.max(0, player.hp / player.maxHp * 100);
+  const xpPct = player.xp / player.xpNext * 100;
+  const weaponName = player.weapon ? player.weapon.name : 'Fists';
+  const armorName = player.armor ? player.armor.name : 'None';
+  hudEl.innerHTML = `
+    <span>Floor ${floor} | Turn ${turnCount}</span>
+    <span>HP: ${player.hp}/${player.maxHp}
+      <span class="hp-bar-outer"><span class="hp-bar-inner" style="width:${hpPct}%"></span></span>
+    </span>
+    <span>Lv ${player.level}
+      <span class="xp-bar-outer"><span class="xp-bar-inner" style="width:${xpPct}%"></span></span>
+    </span>
+    <span>Atk:${player.atk + (player.weapon ? player.weapon.value : 0)} Def:${player.def + (player.armor ? player.armor.value : 0)}</span>
+    <span>W:${weaponName} A:${armorName}</span>
+    ${autoPlay ? '<span style="color:#0f0;">[AUTO]</span>' : ''}
+  `;
+}
+
+function renderMessages() {
+  msgEl.innerHTML = messages.slice(-8).map(m => `<div style="color:${m.color || '#aaa'}">${m.text}</div>`).join('');
+  msgEl.scrollTop = msgEl.scrollHeight;
+}
+
+function addMessage(text, color) {
+  messages.push({ text, color: color || '#aaa' });
+  if (messages.length > MAX_MESSAGES) messages.shift();
+}
+
+// ===================== COMBAT =====================
+function attackEnemy(enemy) {
+  const totalAtk = player.atk + (player.weapon ? player.weapon.value : 0);
+  const dmg = Math.max(1, totalAtk - enemy.def + rand(-2, 2));
+  enemy.hp -= dmg;
+  addMessage(`You hit the ${enemy.name} for ${dmg} damage.`, '#fa0');
+  playSound('hit');
+  if (enemy.hp <= 0) {
+    playSound('kill');
+    addMessage(`The ${enemy.name} is defeated! (+${enemy.xp} XP)`, '#0f0');
+    enemies.splice(enemies.indexOf(enemy), 1);
+    gainXP(enemy.xp);
+  }
+}
+
+function enemyAttackPlayer(enemy) {
+  const totalDef = player.def + (player.armor ? player.armor.value : 0);
+  const dmg = Math.max(1, enemy.atk - totalDef + rand(-2, 2));
+  player.hp -= dmg;
+  playSound('hurt');
+  addMessage(`The ${enemy.name} hits you for ${dmg} damage!`, '#f44');
+  if (player.hp <= 0) {
+    player.hp = 0;
+    gameState = 'dead';
+    playSound('death');
+    addMessage(`You were slain by a ${enemy.name} on floor ${floor}.`, '#f44');
+    render();
+    setTimeout(() => startGame(), 1500);
+  }
+}
+
+function gainXP(amount) {
+  player.xp += amount;
+  while (player.xp >= player.xpNext) {
+    player.xp -= player.xpNext;
+    player.level++;
+    player.xpNext = Math.floor(player.xpNext * 1.5);
+    player.maxHp += 5;
+    player.hp = Math.min(player.hp + 10, player.maxHp);
+    player.atk += 1;
+    player.def += 1;
+    playSound('levelup');
+    addMessage(`Level up! You are now level ${player.level}!`, '#ff0');
+  }
+}
+
+// ===================== ITEMS =====================
+function pickupItem() {
+  const idx = items.findIndex(it => it.x === player.x && it.y === player.y);
+  if (idx === -1) {
+    addMessage('Nothing to pick up here.', '#888');
+    return false;
+  }
+  const it = items[idx];
+  if (player.inventory.length >= 10) {
+    addMessage('Inventory full!', '#f44');
+    return false;
+  }
+  items.splice(idx, 1);
+  player.inventory.push(it);
+  playSound('pickup');
+  addMessage(`Picked up ${it.name}.`, '#0ff');
+  return true;
+}
+
+function useItem(index) {
+  const it = player.inventory[index];
+  if (!it) return;
+
+  if (it.itemType === 'consumable') {
+    if (it.effect === 'heal') {
+      const healed = Math.min(it.value, player.maxHp - player.hp);
+      player.hp += healed;
+      playSound('heal');
+      addMessage(`Used ${it.name}. Restored ${healed} HP.`, '#0f0');
+    } else if (it.effect === 'fire') {
+      let kills = 0;
+      for (let i = enemies.length - 1; i >= 0; i--) {
+        const e = enemies[i];
+        if (visible[e.y][e.x]) {
+          e.hp -= it.value + rand(-3, 3);
+          if (e.hp <= 0) {
+            addMessage(`The ${e.name} is incinerated!`, '#f80');
+            gainXP(e.xp);
+            enemies.splice(i, 1);
+            kills++;
+          } else {
+            addMessage(`The ${e.name} is burned for ${it.value} damage!`, '#f80');
+          }
+        }
+      }
+      playSound('fire');
+      addMessage(`The scroll erupts in flame!`, '#f80');
+    } else if (it.effect === 'teleport') {
+      const room = pick(rooms);
+      player.x = rand(room.x, room.x + room.w - 1);
+      player.y = rand(room.y, room.y + room.h - 1);
+      playSound('teleport');
+      addMessage('You teleport to a new location!', '#08f');
+    }
+    player.inventory.splice(index, 1);
+  } else if (it.itemType === 'weapon') {
+    if (player.weapon) {
+      player.inventory[index] = player.weapon;
+      addMessage(`Swapped ${player.weapon.name} for ${it.name}.`, '#0ff');
+    } else {
+      player.inventory.splice(index, 1);
+      addMessage(`Equipped ${it.name}.`, '#0ff');
+    }
+    player.weapon = it;
+  } else if (it.itemType === 'armor') {
+    if (player.armor) {
+      player.inventory[index] = player.armor;
+      addMessage(`Swapped ${player.armor.name} for ${it.name}.`, '#0ff');
+    } else {
+      player.inventory.splice(index, 1);
+      addMessage(`Equipped ${it.name}.`, '#0ff');
+    }
+    player.armor = it;
+  }
+}
+
+// ===================== ENEMY AI =====================
+function moveEnemies() {
+  for (const e of enemies) {
+    // Wake up if in FOV
+    if (visible[e.y][e.x]) e.awake = true;
+    if (!e.awake) continue;
+
+    const dx = player.x - e.x;
+    const dy = player.y - e.y;
+
+    // Adjacent? Attack!
+    if (Math.abs(dx) + Math.abs(dy) === 1) {
+      enemyAttackPlayer(e);
+      if (gameState === 'dead') return;
+      continue;
+    }
+
+    // Chase player (simple greedy)
+    let mx = 0, my = 0;
+    if (Math.abs(dx) >= Math.abs(dy)) {
+      mx = dx > 0 ? 1 : -1;
+    } else {
+      my = dy > 0 ? 1 : -1;
+    }
+
+    const nx = e.x + mx, ny = e.y + my;
+    if (passable(nx, ny) && !(nx === player.x && ny === player.y) &&
+        !enemies.some(o => o !== e && o.x === nx && o.y === ny)) {
+      e.x = nx;
+      e.y = ny;
+    } else {
+      // Try other direction
+      if (mx !== 0 && dy !== 0) {
+        my = dy > 0 ? 1 : -1; mx = 0;
+      } else if (my !== 0 && dx !== 0) {
+        mx = dx > 0 ? 1 : -1; my = 0;
+      }
+      const nx2 = e.x + mx, ny2 = e.y + my;
+      if (passable(nx2, ny2) && !(nx2 === player.x && ny2 === player.y) &&
+          !enemies.some(o => o !== e && o.x === nx2 && o.y === ny2)) {
+        e.x = nx2;
+        e.y = ny2;
+      }
+    }
+  }
+}
+
+// ===================== GAME FLOW =====================
+function movePlayer(dx, dy) {
+  if (gameState !== 'playing') return;
+  const nx = player.x + dx, ny = player.y + dy;
+
+  // Check for enemy
+  const enemy = enemies.find(e => e.x === nx && e.y === ny);
+  if (enemy) {
+    attackEnemy(enemy);
+    turnCount++;
+    moveEnemies();
+    computeFOV();
+    render();
+    return;
+  }
+
+  if (!passable(nx, ny)) return;
+  player.x = nx;
+  player.y = ny;
+  turnCount++;
+
+  // Check for item on ground
+  const groundItem = items.find(it => it.x === player.x && it.y === player.y);
+  if (groundItem) {
+    addMessage(`You see a ${groundItem.name} here. Press G to pick up.`, '#0ff');
+  }
+
+  moveEnemies();
+  computeFOV();
+  render();
+}
+
+function descendStairs() {
+  if (map[player.y][player.x] !== TILE.STAIRS_DOWN) {
+    addMessage('No stairs here.', '#888');
+    render();
+    return;
+  }
+  floor++;
+  playSound('stairs');
+  addMessage(`You descend to floor ${floor}.`, '#ff0');
+  generateDungeon();
+  computeFOV();
+  render();
+}
+
+function showOverlay(title, subtitle, prompt) {
+  const el = document.getElementById('overlay');
+  el.style.display = 'flex';
+  document.getElementById('overlay-content').innerHTML = `
+    <h1 style="color:#c00;">${title}</h1>
+    <p>${subtitle}</p>
+    <p class="prompt">${prompt}</p>
+  `;
+}
+
+function hideOverlay() {
+  document.getElementById('overlay').style.display = 'none';
+}
+
+function showInventory() {
+  gameState = 'inventory';
+  const panel = document.getElementById('inventory-panel');
+  const list = document.getElementById('inv-list');
+  panel.style.display = 'block';
+  if (player.inventory.length === 0) {
+    list.innerHTML = '<div style="color:#666">Empty</div>';
+  } else {
+    list.innerHTML = player.inventory.map((it, i) => {
+      let suffix = '';
+      if (it === player.weapon) suffix = ' (wielded)';
+      if (it === player.armor) suffix = ' (worn)';
+      return `<div class="inv-item" data-idx="${i}">
+        <span style="color:${it.color}">${it.char}</span> ${it.name}${suffix} [${i + 1}]
+      </div>`;
+    }).join('');
+    list.querySelectorAll('.inv-item').forEach(el => {
+      el.addEventListener('click', () => {
+        const idx = parseInt(el.dataset.idx);
+        useItem(idx);
+        if (gameState === 'inventory') showInventory(); // refresh
+        render();
+      });
+    });
+  }
+}
+
+function hideInventory() {
+  document.getElementById('inventory-panel').style.display = 'none';
+  gameState = 'playing';
+}
+
+function startGame() {
+  player = null;
+  floor = 1;
+  turnCount = 0;
+  messages = [];
+  addMessage('Welcome to the Dungeon of Doom!', '#ff0');
+  addMessage('Find the stairs (>) to descend deeper.', '#888');
+  generateDungeon();
+  computeFOV();
+  gameState = 'playing';
+  hideOverlay();
+  render();
+  if (!bgmPlaying) startBGM();
+  if (!autoPlay) toggleAutoPlay();
+}
+
+// ===================== AUTOPLAY AI =====================
+function toggleAutoPlay() {
+  autoPlay = !autoPlay;
+  if (autoPlay) {
+    addMessage('Autoplay ON', '#ff0');
+    render();
+    autoPlayTimer = setInterval(autoPlayTick, AUTO_PLAY_SPEED);
+  } else {
+    addMessage('Autoplay OFF', '#ff0');
+    render();
+    if (autoPlayTimer) { clearInterval(autoPlayTimer); autoPlayTimer = null; }
+  }
+}
+
+function stopAutoPlay() {
+  autoPlay = false;
+  if (autoPlayTimer) { clearInterval(autoPlayTimer); autoPlayTimer = null; }
+}
+
+function autoPlayTick() {
+  if (gameState !== 'playing') { stopAutoPlay(); return; }
+
+  // 1) Use health potion if low HP
+  if (player.hp < player.maxHp * 0.4) {
+    const potIdx = player.inventory.findIndex(it => it.effect === 'heal');
+    if (potIdx !== -1) {
+      useItem(potIdx);
+      turnCount++;
+      moveEnemies();
+      computeFOV();
+      render();
+      return;
+    }
+  }
+
+  // 2) Equip best weapon/armor in inventory
+  for (let i = 0; i < player.inventory.length; i++) {
+    const it = player.inventory[i];
+    if (it.itemType === 'weapon' && (!player.weapon || it.value > player.weapon.value)) {
+      useItem(i); render(); return;
+    }
+    if (it.itemType === 'armor' && (!player.armor || it.value > player.armor.value)) {
+      useItem(i); render(); return;
+    }
+  }
+
+  // 3) Pick up item at feet
+  const groundItem = items.find(it => it.x === player.x && it.y === player.y);
+  if (groundItem && player.inventory.length < 10) {
+    pickupItem();
+    turnCount++;
+    moveEnemies();
+    computeFOV();
+    render();
+    return;
+  }
+
+  // 4) Find best move using BFS-based priorities
+  const move = autoChooseMove();
+  if (move) {
+    movePlayer(move.dx, move.dy);
+  } else {
+    // Wait
+    turnCount++;
+    moveEnemies();
+    computeFOV();
+    render();
+  }
+}
+
+function autoChooseMove() {
+  const px = player.x, py = player.y;
+  const dirs = [{dx:0,dy:-1},{dx:0,dy:1},{dx:-1,dy:0},{dx:1,dy:0}];
+
+  // Attack adjacent enemy (movePlayer handles bump-attack)
+  for (const d of dirs) {
+    const enemy = enemies.find(e => e.x === px + d.dx && e.y === py + d.dy);
+    if (enemy) return d;
+  }
+
+  // BFS to find nearest targets by priority
+  const target = bfsNearest(px, py);
+  if (target) return stepToward(px, py, target.x, target.y);
+
+  // Explore: move toward nearest unexplored passable neighbor
+  const exploreTarget = bfsExplore(px, py);
+  if (exploreTarget) return stepToward(px, py, exploreTarget.x, exploreTarget.y);
+
+  return null;
+}
+
+function bfsNearest(sx, sy) {
+  // Find nearest visible enemy, item, or stairs
+  const visited = Array.from({length: MAP_H}, () => Array(MAP_W).fill(false));
+  const queue = [{x: sx, y: sy, d: 0}];
+  visited[sy][sx] = true;
+  const dirs = [{dx:0,dy:-1},{dx:0,dy:1},{dx:-1,dy:0},{dx:1,dy:0}];
+
+  let bestTarget = null;
+  let bestPriority = Infinity;
+  let bestDist = Infinity;
+
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    if (cur.d > 30) break; // don't search too far
+
+    // Check for enemies
+    const enemy = enemies.find(e => e.x === cur.x && e.y === cur.y);
+    if (enemy && visible[cur.y][cur.x]) {
+      const pri = 1;
+      if (pri < bestPriority || (pri === bestPriority && cur.d < bestDist)) {
+        bestTarget = cur; bestPriority = pri; bestDist = cur.d;
+      }
+    }
+
+    // Check for items
+    const item = items.find(it => it.x === cur.x && it.y === cur.y);
+    if (item && visible[cur.y][cur.x] && player.inventory.length < 10) {
+      const pri = 2;
+      if (pri < bestPriority || (pri === bestPriority && cur.d < bestDist)) {
+        bestTarget = cur; bestPriority = pri; bestDist = cur.d;
+      }
+    }
+
+    // Check for stairs
+    if (map[cur.y][cur.x] === TILE.STAIRS_DOWN && enemies.length <= 2) {
+      const pri = 3;
+      if (pri < bestPriority || (pri === bestPriority && cur.d < bestDist)) {
+        bestTarget = cur; bestPriority = pri; bestDist = cur.d;
+      }
+    }
+
+    for (const d of dirs) {
+      const nx = cur.x + d.dx, ny = cur.y + d.dy;
+      if (nx < 0 || ny < 0 || nx >= MAP_W || ny >= MAP_H) continue;
+      if (visited[ny][nx]) continue;
+      if (!passable(nx, ny)) continue;
+      // Don't path through enemies (unless target is enemy)
+      const blocked = enemies.find(e => e.x === nx && e.y === ny);
+      if (blocked) {
+        visited[ny][nx] = true;
+        queue.push({x: nx, y: ny, d: cur.d + 1});
+        continue;
+      }
+      visited[ny][nx] = true;
+      queue.push({x: nx, y: ny, d: cur.d + 1});
+    }
+  }
+
+  return bestTarget;
+}
+
+function bfsExplore(sx, sy) {
+  // Find nearest tile adjacent to unexplored area
+  const visited = Array.from({length: MAP_H}, () => Array(MAP_W).fill(false));
+  const queue = [{x: sx, y: sy, d: 0}];
+  visited[sy][sx] = true;
+  const dirs = [{dx:0,dy:-1},{dx:0,dy:1},{dx:-1,dy:0},{dx:1,dy:0}];
+
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    if (cur.d > 50) break;
+
+    // Is this tile next to an unexplored passable tile?
+    for (const d of dirs) {
+      const nx = cur.x + d.dx, ny = cur.y + d.dy;
+      if (nx < 0 || ny < 0 || nx >= MAP_W || ny >= MAP_H) continue;
+      if (!explored[ny][nx] && map[ny][nx] !== TILE.WALL) {
+        return cur;
+      }
+      // Also check if unexplored wall neighbors hint at unexplored areas
+      if (!explored[ny][nx]) return cur;
+    }
+
+    for (const d of dirs) {
+      const nx = cur.x + d.dx, ny = cur.y + d.dy;
+      if (nx < 0 || ny < 0 || nx >= MAP_W || ny >= MAP_H) continue;
+      if (visited[ny][nx] || !passable(nx, ny)) continue;
+      if (enemies.find(e => e.x === nx && e.y === ny)) continue;
+      visited[ny][nx] = true;
+      queue.push({x: nx, y: ny, d: cur.d + 1});
+    }
+  }
+
+  // Nothing to explore, head for stairs
+  return bfsFind(sx, sy, (x, y) => map[y][x] === TILE.STAIRS_DOWN);
+}
+
+function bfsFind(sx, sy, predicate) {
+  const visited = Array.from({length: MAP_H}, () => Array(MAP_W).fill(false));
+  const queue = [{x: sx, y: sy}];
+  visited[sy][sx] = true;
+  const dirs = [{dx:0,dy:-1},{dx:0,dy:1},{dx:-1,dy:0},{dx:1,dy:0}];
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    if (predicate(cur.x, cur.y)) return cur;
+    for (const d of dirs) {
+      const nx = cur.x + d.dx, ny = cur.y + d.dy;
+      if (nx < 0 || ny < 0 || nx >= MAP_W || ny >= MAP_H) continue;
+      if (visited[ny][nx] || !passable(nx, ny)) continue;
+      visited[ny][nx] = true;
+      queue.push({x: nx, y: ny});
+    }
+  }
+  return null;
+}
+
+function stepToward(sx, sy, tx, ty) {
+  // BFS from target back to find first step
+  if (sx === tx && sy === ty) {
+    // On the target (e.g. stairs) — descend
+    if (map[sy][sx] === TILE.STAIRS_DOWN) {
+      descendStairs();
+      return null;
+    }
+    return null;
+  }
+
+  const visited = Array.from({length: MAP_H}, () => Array(MAP_W).fill(false));
+  const parent = Array.from({length: MAP_H}, () => Array(MAP_W).fill(null));
+  const queue = [{x: sx, y: sy}];
+  visited[sy][sx] = true;
+  const dirs = [{dx:0,dy:-1},{dx:0,dy:1},{dx:-1,dy:0},{dx:1,dy:0}];
+
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    if (cur.x === tx && cur.y === ty) {
+      // Trace back to first step
+      let node = {x: tx, y: ty};
+      while (parent[node.y][node.x] && !(parent[node.y][node.x].x === sx && parent[node.y][node.x].y === sy)) {
+        node = parent[node.y][node.x];
+      }
+      return {dx: node.x - sx, dy: node.y - sy};
+    }
+    for (const d of dirs) {
+      const nx = cur.x + d.dx, ny = cur.y + d.dy;
+      if (nx < 0 || ny < 0 || nx >= MAP_W || ny >= MAP_H) continue;
+      if (visited[ny][nx] || !passable(nx, ny)) continue;
+      visited[ny][nx] = true;
+      parent[ny][nx] = cur;
+      queue.push({x: nx, y: ny});
+    }
+  }
+  return null;
+}
+
+// ===================== INPUT =====================
+document.addEventListener('keydown', (e) => {
+  if (gameState === 'title') {
+    startGame();
+    return;
+  }
+  if (gameState === 'dead') {
+    startGame();
+    return;
+  }
+  if (gameState === 'inventory') {
+    if (e.key === 'i' || e.key === 'I' || e.key === 'Escape') {
+      hideInventory();
+      render();
+      return;
+    }
+    const num = parseInt(e.key);
+    if (num >= 1 && num <= player.inventory.length) {
+      useItem(num - 1);
+      showInventory();
+      render();
+    }
+    return;
+  }
+
+  // Playing state
+  switch (e.key) {
+    case 'p': case 'P': toggleAutoPlay(); return;
+    case 'm': case 'M': toggleBGM(); return;
+    case 'ArrowUp': case 'w': case 'W': e.preventDefault(); stopAutoPlay(); movePlayer(0, -1); break;
+    case 'ArrowDown': case 's': case 'S': e.preventDefault(); stopAutoPlay(); movePlayer(0, 1); break;
+    case 'ArrowLeft': case 'a': case 'A': e.preventDefault(); stopAutoPlay(); movePlayer(-1, 0); break;
+    case 'ArrowRight': case 'd': case 'D': e.preventDefault(); stopAutoPlay(); movePlayer(1, 0); break;
+    case 'g': case 'G':
+      if (pickupItem()) { turnCount++; moveEnemies(); computeFOV(); }
+      render();
+      break;
+    case 'i': case 'I': showInventory(); break;
+    case '>': case '.': descendStairs(); break;
+    case '5': case ' ': // Wait a turn
+      turnCount++;
+      moveEnemies();
+      computeFOV();
+      render();
+      break;
+  }
+});
+
+// ===================== INIT =====================
+canvas = document.getElementById('canvas');
+canvas.width = CANVAS_W;
+canvas.height = CANVAS_H;
+ctx = canvas.getContext('2d');
+hudEl = document.getElementById('hud');
+msgEl = document.getElementById('messages');
+startGame();
+</script>
+</body>
+</html>
